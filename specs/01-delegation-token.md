@@ -78,6 +78,8 @@ The JWT header MUST contain:
 | `policy_version` | string | A pin: a policy version to evaluate **in addition to** the organisation's policy, never instead of it (Spec 06 §6.5). Authorized only when it originates in the chain's root token signed by a key the organisation has designated as a pinning authority. A later token may repeat that claim unchanged, and the repetition inherits the root's authorization. A claim introduced or changed in a later token is an unauthorized pin, whoever signed it, and the decision is `DENY`. A request-body version cannot replace an authorized claim (Spec 06 §6.5). If omitted, the PDP applies the organisation's policy alone |
 | `constraints` | object | Additional constraints (time, location, etc.) |
 
+> **Note (Release 2):** The `max_depth` field will be bounded to the range 0–19 in a future release. The default value remains 5.
+
 ### 2.5 Scope Format
 
 Scopes MUST follow this pattern:
