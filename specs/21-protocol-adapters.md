@@ -1,8 +1,8 @@
 # Specification 21: Protocol Adapters (MCP Gateway)
 
-**Version:** 0.2.0 (Draft)
+**Version:** 0.3.0 (Draft)
 **Status:** Working Draft  
-**Supersedes:** 0.1.0  
+**Supersedes:** 0.2.0  
 **Layer:** Adapter  
 
 ## 1. Introduction
@@ -31,21 +31,27 @@ Before any traffic can flow, an org registers a downstream MCP server as a gatew
 
 Full CRUD (`GET`/`POST`/`PATCH`/`DELETE /v1/mcp-gateways/{id}`) follows the same conventions as `/v1/siem-destinations` and `/v1/outbound-webhooks` (Spec 10's illustrative multi-service envelope does not apply here). `POST /v1/mcp-gateways/{id}/test` sends a `tools/list` probe to the upstream server and reports reachability; it never invokes a decision or writes an audit artifact.
 
+**Who may manage a gateway.** Create, update, delete and `test` need a current `owner` or `admin`, or a permanent organisation API key (no expiry, not bound to an agent). The stored `upstream_auth` belongs to the `target_url` it was entered for: changing `target_url` without sending `upstream_auth` in the same request removes the stored credential. Responses include `upstream_auth_configured`. Viewers and SCIM tokens cannot make calls that need a decision.
+
 ## 4. The Proxy Route
 
 `POST /mcp/{gateway_id}` is mounted **unversioned** (not under `/v1/`) — MCP has its own `protocolVersion` handshake, distinct from AGF's own API versioning. It requires the same authentication as every other AGF route (`X-AGF-Key` or `Authorization: Bearer`); an unauthenticated caller cannot reach any gateway, including passthrough methods.
 
 ### 4.1 Method Classification
 
-Not every MCP method represents a governable action. Two are decision-gated; everything else is passthrough.
+Every method needs a delegation chain and a decision, except a short pass-through list.
 
 | Method | Classification | `action.type` | `action.resource` |
 |---|---|---|---|
 | `tools/call` | Decision-gated | `execute` | `params.name` (the tool name) |
 | `resources/read` | Decision-gated | `read` | `params.uri` |
-| `initialize`, `tools/list`, `resources/list`, `prompts/list`, `prompts/get`, `ping`, `notifications/*` | Passthrough | — | — |
+| `resources/subscribe`, `resources/unsubscribe`, `prompts/get`, `completion/complete` | Decision-gated | `read` | method name |
+| Every other method, including `logging/setLevel`, `tasks/*`, other notifications and unknown names | Decision-gated | `execute` | method name |
+| `initialize`, `ping`, `notifications/initialized`, `notifications/progress`, `tools/list`, `resources/list`, `resources/templates/list`, `prompts/list` | Passthrough | — | — |
 
-Passthrough methods are forwarded directly once the caller's AGF credentials are validated — no chain, no `/v1/decide` call, no audit artifact. This list is deliberately narrow: `resources/read` is decision-gated (not passthrough) because it is the method most likely to exfiltrate data the caller shouldn't see, and `tools/call` is decision-gated because it is the method most likely to have side effects. As MCP evolves, new methods should be added to the passthrough list only if they are provably read-only and non-sensitive; the default for an unrecognized method is to treat it as passthrough (forward it), not to invent a new decision category — inventing new `action.type` values here would fragment policy authoring away from Spec 10's action model.
+Passthrough methods are forwarded once the caller's AGF credentials are validated: no chain, no `/v1/decide` call, no audit artifact. A method joins that list only if it is provably read-only and non-sensitive. An unrecognized method is decided, never passed through.
+
+**Request format.** One UTF-8 JSON-RPC 2.0 object per request. The adapter refuses, without forwarding: batches; duplicate keys or keys that differ only in letter case, at any depth; top-level members other than `jsonrpc`, `id`, `method` and `params`; a `params` value that is not an object; `NaN` and `Infinity`.
 
 ### 4.2 Delegation Chain Transport
 
@@ -73,7 +79,7 @@ Once a gateway is resolved from the URL, every failure — bad request shape, di
 | Condition | Code | Notes |
 |---|---|---|
 | Unknown `gateway_id` | HTTP 404 | The one exception — this is a URL-routing failure, not a protocol-level one |
-| Batch request (JSON array body) | -32600 | JSON-RPC batching is not supported |
+| Batch request, or any other body the request format in §4.1 refuses | -32600 | JSON-RPC batching is not supported |
 | Missing/invalid `method` | -32600 | Invalid Request |
 | Gateway `enabled = false` | -32001 | |
 | Decision-gated call, missing/unparseable `X-AGF-Chain` | -32001 | |
@@ -108,3 +114,4 @@ A decision-gated MCP call produces exactly the same audit artifact a direct `/v1
 |---------|------|---------|
 | 0.1.0 | 2026-07-12 | Initial public working draft |
 | 0.2.0 | 2026-07-15 | Gateway emits Execution Receipts (Spec 07 §10.3) with `X-AGF-Receipt-ID` response header |
+| 0.3.0 | 2026-12-23 | Every method is decision-gated except a short pass-through list (previously only `tools/call` and `resources/read`); strict request parsing; owner, admin or permanent organisation key to manage a gateway; changing `target_url` removes the stored credential. Breaking for clients that relied on unlisted methods passing through |
