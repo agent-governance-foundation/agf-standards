@@ -37,7 +37,7 @@ Create, update, delete and test each decide where the stored credential is sent.
 
 ### 3.2 Credential Binding
 
-A stored `upstream_auth` belongs to the `target_url` it was entered for. A change to `target_url` without a new `upstream_auth` in the same request MUST remove the stored credential. The response reports `upstream_auth_configured` (boolean), never the value. The gateway MUST NOT follow redirects from the upstream.
+A stored `upstream_auth` belongs to the `target_url` it was entered for. Concurrent updates MUST NOT leave it bound to another destination; an update that loses such a race is refused with `409`. A change to `target_url` without a new `upstream_auth` in the same request MUST remove the stored credential. The response reports `upstream_auth_configured` (boolean), never the value. The gateway MUST NOT follow redirects from the upstream.
 
 ## 4. The Proxy Route
 
@@ -56,14 +56,14 @@ Authorization is the default. Only the methods in the first row are passthrough 
 | `tasks/get`, `GetTask`, `agentCard/get`, `agent/getAuthenticatedExtendedCard`, `GetExtendedAgentCard` | Passthrough | — | — |
 | `message/send`, `message/stream`, `message/sendStreaming`, `SendMessage`, `SendStreamingMessage` | Decision-gated | `execute` | `message.metadata.skill_id`, or `"message"` |
 | `tasks/list`, `ListTasks`, `tasks/subscribe`, `tasks/resubscribe`, `SubscribeToTask`, push-notification config get and list | Decision-gated | `read` | method name |
-| push-notification config set, create and delete | Decision-gated | `modify` | method name |
+| every other push-notification method (set, create, update, delete, unrecognised spellings) | Decision-gated | `modify` | method name |
 | all others, including `tasks/cancel`, `CancelTask` and unknown methods | Decision-gated | `execute` | method name |
 
 The push-notification config names are `tasks/pushNotificationConfig/{set,create,get,list,delete}`, `taskPushNotificationConfig/{set,create,get,list,delete}` and `CreateTaskPushNotificationConfig`, `GetTaskPushNotificationConfig`, `ListTaskPushNotificationConfigs`, `DeleteTaskPushNotificationConfig`.
 
-Passthrough methods are forwarded once the caller's AGF credentials are validated — no chain, no `/v1/decide` call, no audit artifact. A decision-gated call from a user who currently holds the `viewer` role MUST be refused. API keys are not subject to that rule.
+Passthrough methods are forwarded once the caller's AGF credentials are validated — no chain, no `/v1/decide` call, no audit artifact. A decision-gated call from a user who currently holds the `viewer` role MUST be refused, as MUST one made with a SCIM token. Other API keys carry no user role; a viewer MUST NOT be able to create or revoke one, JIT credentials included.
 
-**Notification destinations.** Every callback URL registered by a push-config set or create, or carried in a push-notification configuration on any other decision-gated request (`message.*` content is not scanned), MUST use `https`, carry no userinfo and pass the outbound (SSRF) check. A configuration with no recognisable URL is refused.
+**Notification destinations.** A push-notification method that is not a known get, list or delete is a registration. Every callback URL in it MUST use `https`, carry no userinfo and pass the outbound (SSRF) check; a registration with no recognisable URL is refused. A callback configuration carried inline by any other decision-gated request MUST be refused (`message.*` content is not scanned), so that registering a callback always needs scope `modify`.
 
 **`action.resource` derivation is looser than MCP's.** MCP's `tools/call` has a mandated `params.name` field naming exactly what's being invoked. A2A has no equivalent — `Message` objects carry `parts` (text/raw/url/data) but no canonical "what is this a call to" field. This gateway uses `message.metadata.skill_id` as a pragmatic convention: if the caller tags which skill they're invoking via `metadata.skill_id` on the outgoing message, policy can be written against that resource name; otherwise the resource falls back to the literal string `"message"`, meaning policy can only distinguish `message/send` calls by gateway/audience, not by what's being requested within them. Orgs that need finer-grained resource-level policy on A2A traffic should have their calling code populate `metadata.skill_id`.
 
@@ -97,8 +97,8 @@ Once a gateway is resolved from the URL, every failure — bad request shape, di
 | Unknown `gateway_id` | HTTP 404 | The one exception — this is a URL-routing failure, not a protocol-level one |
 | Body not parseable as UTF-8 JSON | -32700 | Parse error |
 | Batch or ambiguous envelope (§4.0) | -32600 | Batching is not supported; Invalid Request |
-| Refused notification URL | -32602 | §4.1 |
-| Decision-gated call by a `viewer` | -32001 | §4.1 |
+| Refused notification URL or inline callback configuration | -32602 | §4.1 |
+| Decision-gated call by a `viewer` or SCIM token | -32001 | §4.1 |
 | Gateway `enabled = false` | -32001 | |
 | Decision-gated call, missing/unparseable `X-AGF-Chain` | -32001 | |
 | Non-ALLOW decision | -32000 | `data.decision` / `data.artifact_id` / `data.approval_request_id` included directly |
