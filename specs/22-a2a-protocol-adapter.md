@@ -1,8 +1,8 @@
 # Specification 22: Protocol Adapters (A2A Gateway)
 
-**Version:** 0.2.0 (Draft)
+**Version:** 0.3.0 (Draft)
 **Status:** Working Draft  
-**Supersedes:** 0.1.0  
+**Supersedes:** 0.2.0  
 **Layer:** Adapter  
 
 ## 1. Introduction
@@ -31,25 +31,39 @@ Before any traffic can flow, an org registers a downstream A2A agent as a gatewa
 
 Full CRUD (`GET`/`POST`/`PATCH`/`DELETE /v1/a2a-gateways/{id}`) follows the same conventions as `/v1/mcp-gateways` (Spec 21 §3). `POST /v1/a2a-gateways/{id}/test` sends an `agentCard/get` probe to the upstream agent and reports reachability — chosen because it is A2A's safe, read-only discovery method, analogous to MCP's `tools/list` probe; it never invokes a decision or writes an audit artifact.
 
+### 3.1 Who May Manage a Gateway
+
+Create, update, delete and test each decide where the stored credential is sent. A user MUST currently hold the `owner` or `admin` role (read at the time of the request, not from the token). An API key MUST be a permanent organisation key: not an expiring or agent-bound (JIT) credential and not a SCIM token. The same rule applies to creating and revoking API keys. All operations are scoped to the caller's organisation; another organisation's gateway is `404`.
+
+### 3.2 Credential Binding
+
+A stored `upstream_auth` belongs to the `target_url` it was entered for. A change to `target_url` without a new `upstream_auth` in the same request MUST remove the stored credential. The response reports `upstream_auth_configured` (boolean), never the value. The gateway MUST NOT follow redirects from the upstream.
+
 ## 4. The Proxy Route
 
 `POST /a2a/{gateway_id}` is mounted **unversioned** (not under `/v1/`) — A2A has its own protocol versioning, distinct from AGF's own API versioning, same reasoning as Spec 21 §4. It requires the same authentication as every other AGF route (`X-AGF-Key` or `Authorization: Bearer`); an unauthenticated caller cannot reach any gateway, including passthrough methods.
 
+### 4.0 Request Envelope
+
+The gateway authorizes what it parses and forwards the caller's exact bytes, so it MUST refuse, without forwarding, any request another parser could read differently: a body that is not UTF-8 without a byte-order mark; `NaN`, `Infinity` or a lone surrogate; duplicate keys, or keys differing only in letter case, at any depth; a batch; a top-level member other than `jsonrpc`, `id`, `method`, `params`; `jsonrpc` other than `"2.0"`; an `id` that is not a string, integer or null; `params` that is not an object; and a case variant of `name`, `uri`, `message`, `metadata`, `skill_id` or `configuration` in `params`, `params.message`, `params.message.metadata` or `params.configuration`.
+
 ### 4.1 Method Classification
 
-Not every A2A JSON-RPC method represents a governable action. Two are decision-gated; everything else is passthrough.
+Authorization is the default. Only the methods in the first row are passthrough (exact, case-sensitive); **every other method, including unknown ones, is decision-gated**.
 
-| Method | Classification | `action.type` | `action.resource` |
+| Methods | Classification | `action.type` | `action.resource` |
 |---|---|---|---|
-| `message/send` | Decision-gated | `execute` | `message.metadata.skill_id`, or the literal string `"message"` if absent |
-| `message/sendStreaming` | Decision-gated | `execute` | Same as `message/send` |
-| `tasks/get`, `tasks/list`, `agentCard/get` | Passthrough | — | — |
-| `tasks/cancel`, `tasks/subscribe` | Passthrough | — | — |
-| `taskPushNotificationConfig/create`, `taskPushNotificationConfig/get`, `taskPushNotificationConfig/list`, `taskPushNotificationConfig/delete` | Passthrough | — | — |
+| `tasks/get`, `GetTask`, `agentCard/get`, `agent/getAuthenticatedExtendedCard`, `GetExtendedAgentCard` | Passthrough | — | — |
+| `message/send`, `message/stream`, `message/sendStreaming`, `SendMessage`, `SendStreamingMessage` | Decision-gated | `execute` | `message.metadata.skill_id`, or `"message"` |
+| `tasks/list`, `ListTasks`, `tasks/subscribe`, `tasks/resubscribe`, `SubscribeToTask`, push-notification config get and list | Decision-gated | `read` | method name |
+| push-notification config set, create and delete | Decision-gated | `modify` | method name |
+| all others, including `tasks/cancel`, `CancelTask` and unknown methods | Decision-gated | `execute` | method name |
 
-Passthrough methods are forwarded directly once the caller's AGF credentials are validated — no chain, no `/v1/decide` call, no audit artifact. `message/send` and `message/sendStreaming` are decision-gated because they are the methods that cause the remote agent to actually do something (A2A's own spec language: "work-initiating"); everything else is either read-only discovery or task/config management.
+The push-notification config names are `tasks/pushNotificationConfig/{set,create,get,list,delete}`, `taskPushNotificationConfig/{set,create,get,list,delete}` and `CreateTaskPushNotificationConfig`, `GetTaskPushNotificationConfig`, `ListTaskPushNotificationConfigs`, `DeleteTaskPushNotificationConfig`.
 
-`tasks/cancel` and the `taskPushNotificationConfig/*` CRUD methods are treated as passthrough for v1 as a **deliberate, narrow scope choice** — mirrors Spec 21's own reasoning: gate only what executes work or exposes data. This is a candidate for tightening later (a malicious or misconfigured caller could still cancel another party's task, or redirect push notifications, without a decision pass) — it is not a permanent judgment that these methods are safe to leave ungated forever.
+Passthrough methods are forwarded once the caller's AGF credentials are validated — no chain, no `/v1/decide` call, no audit artifact. A decision-gated call from a user who currently holds the `viewer` role MUST be refused. API keys are not subject to that rule.
+
+**Notification destinations.** Every callback URL registered by a push-config set or create, or carried in a push-notification configuration on any other decision-gated request (`message.*` content is not scanned), MUST use `https`, carry no userinfo and pass the outbound (SSRF) check. A configuration with no recognisable URL is refused.
 
 **`action.resource` derivation is looser than MCP's.** MCP's `tools/call` has a mandated `params.name` field naming exactly what's being invoked. A2A has no equivalent — `Message` objects carry `parts` (text/raw/url/data) but no canonical "what is this a call to" field. This gateway uses `message.metadata.skill_id` as a pragmatic convention: if the caller tags which skill they're invoking via `metadata.skill_id` on the outgoing message, policy can be written against that resource name; otherwise the resource falls back to the literal string `"message"`, meaning policy can only distinguish `message/send` calls by gateway/audience, not by what's being requested within them. Orgs that need finer-grained resource-level policy on A2A traffic should have their calling code populate `metadata.skill_id`.
 
@@ -81,8 +95,10 @@ Once a gateway is resolved from the URL, every failure — bad request shape, di
 | Condition | Code | Notes |
 |---|---|---|
 | Unknown `gateway_id` | HTTP 404 | The one exception — this is a URL-routing failure, not a protocol-level one |
-| Batch request (JSON array body) | -32600 | JSON-RPC batching is not supported |
-| Missing/invalid `method` | -32600 | Invalid Request |
+| Body not parseable as UTF-8 JSON | -32700 | Parse error |
+| Batch or ambiguous envelope (§4.0) | -32600 | Batching is not supported; Invalid Request |
+| Refused notification URL | -32602 | §4.1 |
+| Decision-gated call by a `viewer` | -32001 | §4.1 |
 | Gateway `enabled = false` | -32001 | |
 | Decision-gated call, missing/unparseable `X-AGF-Chain` | -32001 | |
 | Non-ALLOW decision | -32000 | `data.decision` / `data.artifact_id` / `data.approval_request_id` included directly |
@@ -98,7 +114,7 @@ Callers that need real streaming behavior should use `message/send` and poll `ta
 
 ### 4.6 What Is Not Redacted
 
-`tasks/get`, `tasks/list`, `agentCard/get`, and other passthrough responses are forwarded verbatim, including whatever the upstream agent's own access control already decided to expose. The gateway's `enabled`/`audience`/chain checks gate whether AGF forwards traffic to a given upstream at all; they are not a replacement for the upstream agent's own resource-level access control on non-decision-gated methods. Identical to Spec 21 §4.5.
+`tasks/get`, `agentCard/get`, and other passthrough responses are forwarded verbatim, including whatever the upstream agent's own access control already decided to expose. The gateway's `enabled`/`audience`/chain checks gate whether AGF forwards traffic to a given upstream at all; they are not a replacement for the upstream agent's own resource-level access control on non-decision-gated methods. Identical to Spec 21 §4.5.
 
 ## 5. Non-Goals
 
@@ -116,7 +132,7 @@ A decision-gated A2A call produces exactly the same audit artifact a direct `/v1
 
 - **Real SSE streaming for `message/sendStreaming`.** Not built (§4.5). Needs a decision on how a decision-gated streaming response should be represented back to the caller — the current single-POST fallback is a stopgap, not a design.
 - **Per-agent auth negotiation against `AgentCard.securitySchemes`.** Not built. `upstream_auth` today is a single static bearer token per gateway; real OAuth2/OIDC/mTLS negotiation against what a downstream agent's own `AgentCard` declares is future work (mirrors Spec 21's open OAuth 2.1 item on the MCP side).
-- **Tightening `tasks/cancel` / `taskPushNotificationConfig/*` to decision-gated.** Currently passthrough (§4.1) as a narrow v1 scope choice; revisit once real usage patterns for cancellation and push-notification-config abuse are understood.
+- **Registrations made before 0.3.0.** Push-notification configurations already held by an upstream agent are not re-checked, and the upstream makes the callback, so the destination check applies at registration only.
 - **`action.resource` convention (`metadata.skill_id`).** This is a project convention, not part of the A2A spec itself — if the A2A ecosystem converges on a different canonical "what is this a call to" field, this gateway's resource derivation should follow it rather than staying attached to `metadata.skill_id` forever.
 - **Other protocol adapters** (generic REST/GraphQL, browser agents). None exist. See Spec 21 §7 for the same open item on the MCP side.
 
@@ -126,3 +142,4 @@ A decision-gated A2A call produces exactly the same audit artifact a direct `/v1
 |---------|------|---------|
 | 0.1.0 | 2026-07-12 | Initial public working draft |
 | 0.2.0 | 2026-07-15 | Gateway emits Execution Receipts (Spec 07 §10.3) with `X-AGF-Receipt-ID` response header |
+| 0.3.0 | 2026-12-23 | Authorization by default: passthrough reduced to single-task read and agent card; strict request envelope; `read`/`modify`/`execute` action types; viewer refusal; notification destination validation; gateway management restricted; credential bound to `target_url` |
