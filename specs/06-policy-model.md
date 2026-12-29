@@ -152,7 +152,7 @@ Policies stored in a Git repository (GitHub, GitLab, Bitbucket) with:
 - Pull request workflow
 - Audit trail
 
-The "Git repository" need not be an external host (GitHub/GitLab/Bitbucket) — a self-managed git repository that commits each policy write and returns the commit SHA satisfies version history and audit trail. The pull-request workflow can likewise be an internal state machine rather than a GitHub/GitLab PR — see §3.3.
+The "Git repository" need not be an external host (GitHub/GitLab/Bitbucket) — a self-managed git repository that commits each policy write and returns the commit SHA satisfies version history and audit trail. A record file is named after a server-generated revision identifier, never after caller input. The pull-request workflow can likewise be an internal state machine rather than a GitHub/GitLab PR — see §3.3.
 
 ### 3.2 Directory Structure
 
@@ -178,7 +178,9 @@ policies/
 
 This section describes three additional capabilities of the policy lifecycle:
 
-**PR-style review workflow.** Each policy carries a `pr_status` of `draft` → `open` → `merged` (or `rejected`). `POST /v1/policies/{id}/pr` opens it for review, `POST /v1/policies/{id}/pr/merge` merges (making it eligible for activation), `POST /v1/policies/{id}/pr/reject` rejects it. `GET /v1/policies/{id}/diff` returns a unified diff against the previous version (backed by version control), independent of the activation step in §6.5.
+**PR-style review workflow.** A policy in the workflow carries a `pr_status` of `draft` → `open` → `merged` (or `rejected`). `POST /v1/policies/{id}/pr/open` opens it for review, `POST /v1/policies/{id}/pr/merge` merges (making it eligible for activation), `POST /v1/policies/{id}/pr/reject` rejects it. A policy without a `pr_status` is outside the workflow and needs no merge. `GET /v1/policies/{id}/diff?base_sha&head_sha` answers only for the policy's own stored revision identifier: both parameters must equal it, and anything else is reported as not found. It is built from the stored policy source.
+
+**Who may act.** Opening, merging and rejecting a pull request, and deleting a policy, require an organisation owner or admin, or a long-lived organisation API key. Approving or rejecting a policy under an organisation's approval requirement requires a signed-in owner or admin, not an API key. These requests are refused when the caller's credential cannot be confirmed as still valid.
 
 **Canary rollout.** `POST /v1/policies/{id}/canary` starts a sticky percentage-based rollout (1–99%) of a candidate policy alongside the current active one; `GET` reads the current canary state, `DELETE` stops it. `POST /v1/policies/{id}/rollback` reverts to the previously active policy.
 
